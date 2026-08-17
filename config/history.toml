@@ -1,0 +1,15 @@
+# Defaults for bin/hist-search and bin/hist-archive.
+# The reader is a small line scanner, so keep one key per line.
+
+[search]
+dedupe = true
+max_results = 40
+min_length = 3
+
+[timestamps]
+enabled = true
+format = "%Y-%m-%dT%H:%M:%S"
+
+[archive]
+dir = "~/.local/share/hist-search"
+keep_days = 30
