@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Search shell history by substring with deduplication and timestamps.
+set -euo pipefail
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+# shellcheck source=../lib/history_filters.bash
+. "$ROOT_DIR/lib/history_filters.bash"
+
+usage() {
+  cat <<'USAGE'
+usage: hist-search [options] [pattern]
+
+  -f, --file PATH      history file to read (default: $HISTFILE)
+  -c, --config PATH    TOML config file
+  -n, --max COUNT      maximum number of results
+      --no-dedupe      keep repeated commands
+      --no-timestamps  print commands without the time column
+      --archive        copy the rendered results into the archive directory
+  -h, --help           show this message
+USAGE
+}
+
+need_value() {
+  if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+    printf 'missing value for %s\n' "$1" >&2
+    exit 2
+  fi
+}
+
+CONFIG_FILE=${HIST_SEARCH_CONFIG:-$ROOT_DIR/config/history.toml}
+HISTORY_FILE=${HISTFILE:-$HOME/.bash_history}
+MAX_RESULTS=""
+DEDUPE=""
+TIMESTAMPS=""
+ARCHIVE=0
+PATTERN=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -f|--file)
+      need_value "$@"
+      HISTORY_FILE=$2
+      shift 2
+      ;;
+    -c|--config)
+      need_value "$@"
+      CONFIG_FILE=$2
+      shift 2
+      ;;
+    -n|--max)
+      need_value "$@"
+      MAX_RESULTS=$2
+      shift 2
+      ;;
+    --no-dedupe)
+      DEDUPE="false"
+      shift
+      ;;
+    --no-timestamps)
+      TIMESTAMPS="false"
+      shift
+      ;;
+    --archive)
+      ARCHIVE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      printf 'unknown option: %s\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      PATTERN=$1
+      shift
+      ;;
+  esac
+done
+
+config_or() {
+  local section=$1 key=$2 fallback=$3 value
+  if value=$(hist_toml_get "$CONFIG_FILE" "$section" "$key"); then
+    printf '%s' "$value"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
+[ -n "$MAX_RESULTS" ] || MAX_RESULTS=$(config_or search max_results 40)
+[ -n "$DEDUPE" ] || DEDUPE=$(config_or search dedupe true)
+[ -n "$TIMESTAMPS" ] || TIMESTAMPS=$(config_or timestamps enabled true)
+MIN_LENGTH=$(config_or search min_length 3)
+TS_FORMAT=$(config_or timestamps format '%Y-%m-%dT%H:%M:%S')
+ARCHIVE_DIR=$(config_or archive dir "$ROOT_DIR/archive")
+ARCHIVE_DIR=${ARCHIVE_DIR/#\~/$HOME}
+
+case "$MAX_RESULTS" in
+  ''|*[!0-9]*)
+    printf 'max results must be a positive integer\n' >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -r "$HISTORY_FILE" ]; then
+  printf 'history file not readable: %s\n' "$HISTORY_FILE" >&2
+  exit 1
+fi
+
+records=$(hist_parse_records "$HISTORY_FILE")
+
+filtered=$(
+  printf '%s\n' "$records" |
+    { if [ "$DEDUPE" = "true" ]; then hist_dedupe; else cat; fi; } |
+    hist_filter_pattern "$PATTERN" |
+    awk -F '\t' -v min="$MIN_LENGTH" 'NF >= 2 && length($2) >= min'
+)
+
+if [ -z "$filtered" ]; then
+  exit 0
+fi
+
+rendered=$(
+  printf '%s\n' "$filtered" |
+    awk -F '\t' -v limit="$MAX_RESULTS" 'NF >= 2 && shown < limit { shown += 1; print }' |
+    while IFS=$'\t' read -r epoch command; do
+      [ -n "$command" ] || continue
+      if [ "$TIMESTAMPS" = "true" ]; then
+        stamp=$(hist_format_ts "$epoch" "$TS_FORMAT")
+      else
+        stamp="-"
+      fi
+      printf '%s\t%s\n' "$stamp" "$command"
+    done
+)
+
+if [ "$ARCHIVE" -eq 1 ]; then
+  mkdir -p "$ARCHIVE_DIR"
+  target="$ARCHIVE_DIR/search-$(date -u +%Y%m%dT%H%M%SZ).log"
+  printf '%s\n' "$rendered" >"$target"
+  printf 'archived %s result(s) to %s\n' "$(printf '%s\n' "$rendered" | wc -l | tr -d ' ')" "$target" >&2
+fi
+
+printf '%s\n' "$rendered"
