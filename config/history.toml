@@ -12,4 +12,4 @@ format = "%Y-%m-%dT%H:%M:%S"
 
 [archive]
 dir = "~/.local/share/hist-search"
-keep_days = 30
+keep_days = 21
